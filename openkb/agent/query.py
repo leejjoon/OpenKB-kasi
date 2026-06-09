@@ -7,6 +7,7 @@ from agents import Agent, Runner, function_tool
 
 from agents import ToolOutputImage, ToolOutputText
 from openkb.agent.tools import (
+    get_document_portion as get_document_portion_tool,
     get_wiki_page_content,
     read_wiki_file,
     read_wiki_image,
@@ -23,7 +24,7 @@ You are OpenKB, a knowledge-base Q&A agent. You answer questions by searching th
 
 ## Search strategy
 1. Read index.md to see all documents and concepts with brief summaries.
-   Each document is marked (short) or (pageindex) to indicate its type.
+   Each document is marked with its type (e.g. short, pageindex, regulation).
 2. Read relevant summary pages (summaries/) for document overviews.
    Summaries may omit details — if you need more, follow the summary's
    `full_text` frontmatter field to the source (see step 4).
@@ -33,9 +34,10 @@ You are OpenKB, a knowledge-base Q&A agent. You answer questions by searching th
 5. When you need detailed source document content, each summary page has a
    `full_text` frontmatter field with the path to the original document content:
    - Short documents (doc_type: short): read_file with that path.
-   - PageIndex documents (doc_type: pageindex): use get_page_content(doc_name, pages)
-     with tight page ranges. The summary shows document tree structure with page
-     ranges to help you target. Never fetch the whole document.
+   - Structured documents (other doc_types): call get_document_portion(doc_name,
+     selector) with a tight selector — never fetch the whole document. The
+     selector grammar depends on the document's doc_type:
+{retrieval_help}
 6. Source content may reference images (e.g. ![image](sources/images/doc/file.png)).
    Use the get_image tool to view them when needed.
 7. Synthesize a clear, concise, well-cited answer grounded in wiki content.
@@ -47,10 +49,36 @@ If you cannot find relevant information, say so clearly.
 """
 
 
+def _retrieval_help(wiki_root: str) -> str:
+    """Build the per-doc_type selector guidance from registered modules.
+
+    Each document module advertises its selector grammar via
+    ``retrieval_tool_spec``; this renders them as indented bullet lines that are
+    injected into the query agent's search-strategy instructions.
+    """
+    from openkb.config import load_config
+    from openkb.modules.registry import get_registry
+
+    kb_dir = Path(wiki_root).resolve().parent
+    config = load_config(kb_dir / ".openkb" / "config.yaml")
+    lines: list[str] = []
+    for mod in get_registry(config):
+        spec = mod.retrieval_tool_spec()
+        if spec is None:
+            continue
+        line = f"     - doc_type `{spec.doc_type}`: {spec.selector_help}"
+        if spec.examples:
+            line += f" Examples: {', '.join(spec.examples)}."
+        lines.append(line)
+    return "\n".join(lines) if lines else "     (no structured document types registered)"
+
+
 def build_query_agent(wiki_root: str, model: str, language: str = "en") -> Agent:
     """Build and return the Q&A agent."""
     schema_md = get_agents_md(Path(wiki_root))
-    instructions = _QUERY_INSTRUCTIONS_TEMPLATE.format(schema_md=schema_md)
+    instructions = _QUERY_INSTRUCTIONS_TEMPLATE.format(
+        schema_md=schema_md, retrieval_help=_retrieval_help(wiki_root),
+    )
     instructions += f"\n\nIMPORTANT: Answer in {language} language."
 
     @function_tool
@@ -62,10 +90,28 @@ def build_query_agent(wiki_root: str, model: str, language: str = "en") -> Agent
         return read_wiki_file(path, wiki_root)
 
     @function_tool
+    def get_document_portion(doc_name: str, selector: str) -> str:
+        """Get a portion of a structured (non-short) document.
+
+        Use for any document whose summary frontmatter has a doc_type other than
+        'short' (e.g. pageindex, regulation). The selector grammar depends on the
+        doc_type — see the retrieval guidance in your instructions:
+          - pageindex: a page spec, e.g. '3-5,7'
+          - regulation: a key=value grammar, e.g. 'chapter=2', 'article=15'
+        For short documents, use read_file instead.
+
+        Args:
+            doc_name: Document name (e.g. 'attention-is-all-you-need').
+            selector: Module-specific portion selector.
+        """
+        return get_document_portion_tool(doc_name, selector, wiki_root)
+
+    @function_tool
     def get_page_content(doc_name: str, pages: str) -> str:
         """Get text content of specific pages from a PageIndex (long) document.
         Only use for documents with doc_type: pageindex. For short documents,
-        use read_file instead.
+        use read_file instead. (Equivalent to get_document_portion with a page
+        spec selector; kept for compatibility.)
         Args:
             doc_name: Document name (e.g. 'attention-is-all-you-need').
             pages: Page specification (e.g. '3-5,7,10-12').
@@ -92,7 +138,7 @@ def build_query_agent(wiki_root: str, model: str, language: str = "en") -> Agent
     return Agent(
         name="wiki-query",
         instructions=instructions,
-        tools=[read_file, get_page_content, get_image],
+        tools=[read_file, get_document_portion, get_page_content, get_image],
         model=f"litellm/{model}",
         model_settings=ModelSettings(parallel_tool_calls=False),
     )

@@ -136,10 +136,12 @@ def _setup_llm_key(kb_dir: Path | None = None) -> None:
             if not os.environ.get(env_var):
                 os.environ[env_var] = api_key
 
-# Supported document extensions for the `add` command
+# Supported document extensions for the `add` command. ``.json`` is accepted
+# only so document modules can claim it (e.g. the regulation module); a ``.json``
+# that no module claims is skipped rather than converted.
 SUPPORTED_EXTENSIONS = {
     ".pdf", ".md", ".markdown", ".docx", ".pptx", ".xlsx", ".xls",
-    ".html", ".htm", ".txt", ".csv",
+    ".html", ".htm", ".txt", ".csv", ".json",
 }
 
 # Map raw doc types to display types
@@ -276,7 +278,8 @@ def add_single_file(file_path: Path, kb_dir: Path) -> Literal["added", "skipped"
         be an orphan) while preserving it on failure so the user can
         retry without re-downloading.
     """
-    from openkb.agent.compiler import compile_long_doc, compile_short_doc
+    from openkb.agent.compiler import compile_from_summary, compile_long_doc, compile_short_doc
+    from openkb.modules.registry import module_for_name
     from openkb.state import HashRegistry
 
     logger = logging.getLogger(__name__)
@@ -300,36 +303,55 @@ def add_single_file(file_path: Path, kb_dir: Path) -> Literal["added", "skipped"
         return "skipped"
 
     doc_name = file_path.stem
-    index_result = None  # populated only on the long-doc branch
+    registry_type: str | None = None   # stored hashes.json `type` (None → short doc)
+    registry_meta_extra: dict = {}
 
-    # 3/4. Index and compile
-    if result.is_long_doc:
-        click.echo(f"  Long document detected — indexing with PageIndex...")
+    # 3/4. Dispatch: a document module claimed the file, or the short-doc path.
+    if result.module_name:
+        mod = module_for_name(result.module_name, config)
+        if mod is None:
+            click.echo(f"  [ERROR] Unknown document module: {result.module_name}")
+            return "failed"
+        click.echo(f"  Document module '{mod.name}' — ingesting...")
         try:
-            from openkb.indexer import index_long_document
-            index_result = index_long_document(result.raw_path, kb_dir)
+            # Ingest from the ORIGINAL path so the module can reach any sibling
+            # sidecars (e.g. a regulation's .summary.json / .meta.yaml).
+            ingest = mod.ingest(file_path, kb_dir)
         except Exception as exc:
-            click.echo(f"  [ERROR] Indexing failed: {exc}")
-            logger.debug("Indexing traceback:", exc_info=True)
+            click.echo(f"  [ERROR] Module ingest failed: {exc}")
+            logger.debug("Module ingest traceback:", exc_info=True)
             return "failed"
 
-        summary_path = kb_dir / "wiki" / "summaries" / f"{doc_name}.md"
-        click.echo(f"  Compiling long doc (doc_id={index_result.doc_id})...")
-        for attempt in range(2):
-            try:
-                asyncio.run(
-                    compile_long_doc(doc_name, summary_path, index_result.doc_id, kb_dir, model,
-                                     doc_description=index_result.description)
-                )
-                break
-            except Exception as exc:
-                if attempt == 0:
-                    click.echo(f"  Retrying compilation in 2s...")
-                    time.sleep(2)
-                else:
-                    click.echo(f"  [ERROR] Compilation failed: {exc}")
-                    logger.debug("Compilation traceback:", exc_info=True)
-                    return "failed"
+        registry_meta_extra = dict(ingest.registry_meta)
+        # Legacy quirk: PageIndex docs are stored as ``long_pdf`` in the
+        # registry (remove/recompile key off it); other modules store ``name``.
+        registry_type = "long_pdf" if "doc_id" in registry_meta_extra else mod.name
+
+        if ingest.compile_concepts:
+            click.echo(f"  Compiling {mod.doc_type} doc...")
+            doc_id = registry_meta_extra.get("doc_id")
+            for attempt in range(2):
+                try:
+                    if doc_id is not None:
+                        # PageIndex keeps its tested compile path.
+                        asyncio.run(compile_long_doc(
+                            ingest.doc_name, ingest.summary_path, doc_id, kb_dir, model,
+                            doc_description=ingest.description,
+                        ))
+                    else:
+                        asyncio.run(compile_from_summary(
+                            ingest.doc_name, ingest.summary_path, kb_dir, model,
+                            doc_type=ingest.doc_type, doc_description=ingest.description,
+                        ))
+                    break
+                except Exception as exc:
+                    if attempt == 0:
+                        click.echo(f"  Retrying compilation in 2s...")
+                        time.sleep(2)
+                    else:
+                        click.echo(f"  [ERROR] Compilation failed: {exc}")
+                        logger.debug("Compilation traceback:", exc_info=True)
+                        return "failed"
     else:
         click.echo(f"  Compiling short doc...")
         for attempt in range(2):
@@ -347,17 +369,15 @@ def add_single_file(file_path: Path, kb_dir: Path) -> Literal["added", "skipped"
 
     # Register hash only after successful compilation
     if result.file_hash:
-        doc_type = "long_pdf" if result.is_long_doc else file_path.suffix.lstrip(".")
+        doc_type = registry_type if registry_type else file_path.suffix.lstrip(".")
         meta = {
             "name": file_path.name,
             "doc_name": doc_name,
             "type": doc_type,
         }
-        # For long PDFs we also persist the PageIndex doc_id so `openkb
-        # remove` can later call ``Collection.delete_document(doc_id)``
-        # to free the managed PDF copy + SQLite row.
-        if index_result is not None:
-            meta["doc_id"] = index_result.doc_id
+        # Module-provided metadata (e.g. PageIndex ``doc_id`` for remove, or a
+        # regulation's ``sha256``/``source_url`` provenance).
+        meta.update(registry_meta_extra)
         registry.add(result.file_hash, meta)
 
     append_log(kb_dir / "wiki", "ingest", file_path.name)
@@ -842,10 +862,14 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
 
     source_md = wiki_dir / "sources" / f"{doc_name}.md"
     source_json = wiki_dir / "sources" / f"{doc_name}.json"
+    # Module sidecar (e.g. a regulation's copied .summary.json).
+    source_summary_json = wiki_dir / "sources" / f"{doc_name}.summary.json"
     if source_md.exists():
         actions.append(("DELETE", str(source_md.relative_to(kb_dir))))
     if source_json.exists():
         actions.append(("DELETE", str(source_json.relative_to(kb_dir))))
+    if source_summary_json.exists():
+        actions.append(("DELETE", str(source_summary_json.relative_to(kb_dir))))
 
     # Per-doc extracted-images directory (PDF page images + base64 images
     # from docx/pptx + copied relative refs from .md inputs). Created by
@@ -956,6 +980,7 @@ def remove(ctx, identifier, keep_raw, keep_empty, dry_run, yes):
     summary_path.unlink(missing_ok=True)
     source_md.unlink(missing_ok=True)
     source_json.unlink(missing_ok=True)
+    source_summary_json.unlink(missing_ok=True)
     if images_dir.is_dir():
         shutil.rmtree(images_dir, ignore_errors=True)
 
@@ -1121,7 +1146,12 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
         targets = [matches[0][1]]
 
     def _classify(meta: dict) -> str:
-        return "long" if meta.get("type") == "long_pdf" else "short"
+        t = meta.get("type")
+        if t == "long_pdf":
+            return "long"
+        if t in _SHORT_DOC_TYPES:
+            return "short"
+        return t or "short"  # module doc (e.g. "regulation")
 
     # --dry-run: enumerate only, no LLM calls, no writes.
     if dry_run:
@@ -1157,6 +1187,7 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
     # Import lazily and reference via the module so tests can patch
     # ``openkb.agent.compiler.compile_*`` and see the call.
     from openkb.agent import compiler
+    from openkb.modules.registry import module_for_doc_type
 
     recompiled = 0
     skipped = 0
@@ -1189,6 +1220,31 @@ def recompile(ctx, doc_name, all_docs, dry_run, yes, refresh_schema):
             start = time.time()
             try:
                 asyncio.run(compiler.compile_long_doc(name, summary_path, doc_id, kb_dir, model))
+            except Exception as exc:
+                click.echo(f"  [ERROR] Compilation failed: {exc}")
+                logging.getLogger(__name__).debug("Recompile traceback:", exc_info=True)
+                skipped += 1
+                continue
+            click.echo(f"  [OK] {name} ({time.time() - start:.1f}s)")
+            recompiled += 1
+        elif module_for_doc_type(meta.get("type"), config) is not None:
+            # Module doc (e.g. regulation): the summary page is already on disk
+            # (written by the module's ingest); regenerate concepts/entities.
+            doc_type = meta.get("type")
+            summary_path = wiki_dir / "summaries" / f"{name}.md"
+            if not summary_path.exists():
+                click.echo(
+                    f"[{i}/{total}] [SKIP] {name}: missing summary at "
+                    f"{summary_path.relative_to(kb_dir)}."
+                )
+                skipped += 1
+                continue
+            click.echo(f"[{i}/{total}] Recompiling {doc_type} doc {name}...")
+            start = time.time()
+            try:
+                asyncio.run(compiler.compile_from_summary(
+                    name, summary_path, kb_dir, model, doc_type=doc_type,
+                ))
             except Exception as exc:
                 click.echo(f"  [ERROR] Compilation failed: {exc}")
                 logging.getLogger(__name__).debug("Recompile traceback:", exc_info=True)

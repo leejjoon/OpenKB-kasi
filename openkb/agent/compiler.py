@@ -247,6 +247,17 @@ the key themes and findings. This will be used to generate concept pages.
 Return ONLY the Markdown content (no frontmatter, no code fences).
 """
 
+_MODULE_SUMMARY_USER = """\
+This is a structured summary for document "{doc_name}":
+
+{content}
+
+Based on this structured summary, write a concise overview that captures \
+the key themes and findings. This will be used to generate concept pages.
+
+Return ONLY the Markdown content (no frontmatter, no code fences).
+"""
+
 
 # ---------------------------------------------------------------------------
 # LLM helpers
@@ -2030,4 +2041,51 @@ async def compile_long_doc(
         wiki_dir, kb_dir, model, system_msg, doc_msg,
         overview, doc_name, max_concurrency, doc_brief=doc_description,
         doc_type="pageindex", entity_types=entity_types,
+    )
+
+
+async def compile_from_summary(
+    doc_name: str,
+    summary_path: Path,
+    kb_dir: Path,
+    model: str,
+    *,
+    doc_type: str,
+    doc_description: str = "",
+    max_concurrency: int = DEFAULT_COMPILE_CONCURRENCY,
+) -> None:
+    """Compile concept/entity pages + index for a document module's doc.
+
+    Generalizes :func:`compile_long_doc` for non-PageIndex modules: the summary
+    page is already on disk (written by the module's ``ingest``); this reads it,
+    generates an overview, and runs the shared concept/entity pipeline tagged
+    with the module's ``doc_type``. The summary page is left untouched
+    (``rewrite_summary`` defaults to False).
+    """
+    from openkb.config import load_config
+
+    openkb_dir = kb_dir / ".openkb"
+    config = load_config(openkb_dir / "config.yaml")
+    language: str = config.get("language", "en")
+    entity_types = resolve_entity_types(config)
+
+    wiki_dir = kb_dir / "wiki"
+    schema_md = get_agents_md(wiki_dir)
+    summary_content = summary_path.read_text(encoding="utf-8")
+
+    system_msg = {"role": "system", "content": _SYSTEM_TEMPLATE.format(
+        schema_md=schema_md, language=language,
+    )}
+    doc_msg = {"role": "user", "content": _cached_text(_MODULE_SUMMARY_USER.format(
+        doc_name=doc_name, content=summary_content,
+    ))}
+
+    # --- Step 1: Generate overview ---
+    overview = _llm_call(model, [system_msg, doc_msg], "overview")
+
+    # --- Steps 2-4: Concept plan → generate/update → index ---
+    await _compile_concepts(
+        wiki_dir, kb_dir, model, system_msg, doc_msg,
+        overview, doc_name, max_concurrency, doc_brief=doc_description,
+        doc_type=doc_type, entity_types=entity_types,
     )

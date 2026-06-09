@@ -443,6 +443,34 @@ def test_cli_remove_preview_handles_json_quoted_sources(kb_dir):
     assert "MODIFY   wiki/concepts/quoted-concept.md" in result.output
 
 
+def test_cli_remove_regulation_deletes_summary_sidecar(kb_dir):
+    """A regulation doc's copied .summary.json sidecar is cleaned up on remove."""
+    (kb_dir / ".openkb" / "hashes.json").write_text(json.dumps({
+        "h_r": {"name": "reg.json", "doc_name": "reg-h_r", "type": "regulation"},
+    }))
+    (kb_dir / "wiki" / "sources" / "reg-h_r.json").write_text("{}", encoding="utf-8")
+    (kb_dir / "wiki" / "sources" / "reg-h_r.summary.json").write_text("{}", encoding="utf-8")
+    (kb_dir / "wiki" / "summaries" / "reg-h_r.md").write_text(
+        "---\ndoc_type: regulation\nfull_text: sources/reg-h_r.json\n---\n# 규정\n",
+        encoding="utf-8",
+    )
+    (kb_dir / "wiki" / "index.md").write_text(
+        "# Knowledge Base Index\n\n## Documents\n- [[summaries/reg-h_r]] (regulation)\n\n"
+        "## Concepts\n\n## Explorations\n",
+        encoding="utf-8",
+    )
+    (kb_dir / "wiki" / "log.md").write_text("# Log\n", encoding="utf-8")
+
+    result = _invoke(kb_dir, ["remove", "reg.json", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert not (kb_dir / "wiki" / "sources" / "reg-h_r.json").exists()
+    assert not (kb_dir / "wiki" / "sources" / "reg-h_r.summary.json").exists()
+    assert not (kb_dir / "wiki" / "summaries" / "reg-h_r.md").exists()
+    hashes = json.loads((kb_dir / ".openkb" / "hashes.json").read_text())
+    assert "h_r" not in hashes
+
+
 def test_cli_remove_yes_executes_full_plan(kb_dir):
     _seed_two_doc_kb(kb_dir)
     result = _invoke(kb_dir, ["remove", "attention.pdf", "--yes"])
@@ -977,6 +1005,7 @@ def test_add_long_pdf_persists_doc_id_to_registry(tmp_path):
         raw_path=raw_path,
         source_path=None,
         is_long_doc=True,
+        module_name="pageindex",
         file_hash="cafebabe" * 8,
     )
     index_mock = IndexResult(

@@ -132,6 +132,66 @@ def get_wiki_page_content(doc_name: str, pages: str, wiki_root: str) -> str:
     return "\n\n".join(parts) + "\n\n"
 
 
+def _read_doc_type(summary_path: Path) -> str:
+    """Read the ``doc_type`` from a summary page's YAML frontmatter.
+
+    Returns ``"short"`` when no frontmatter / no ``doc_type`` key is present.
+    """
+    try:
+        text = summary_path.read_text(encoding="utf-8")
+    except OSError:
+        return "short"
+    if not text.startswith("---"):
+        return "short"
+    end = text.find("---", 3)
+    if end == -1:
+        return "short"
+    for line in text[3:end].splitlines():
+        key, sep, value = line.partition(":")
+        if sep and key.strip() == "doc_type":
+            return value.strip() or "short"
+    return "short"
+
+
+def get_document_portion(doc_name: str, selector: str, wiki_root: str) -> str:
+    """Retrieve a portion of a structured document via its document module.
+
+    Reads ``doc_type`` from ``{wiki_root}/summaries/{doc_name}.md`` frontmatter,
+    looks up the matching module, and delegates to ``module.retrieve``. The
+    *selector* grammar is module-specific (a page spec for PageIndex docs; a
+    ``key=value`` grammar like ``chapter=2`` / ``article=15`` for regulations).
+
+    Args:
+        doc_name: Document name without extension.
+        selector: Module-specific portion selector.
+        wiki_root: Absolute path to the wiki root directory.
+
+    Returns:
+        Formatted portion content, or an error message string.
+    """
+    root = Path(wiki_root).resolve()
+    summary = (root / "summaries" / f"{doc_name}.md").resolve()
+    if not summary.is_relative_to(root):
+        return "Access denied: path escapes wiki root."
+    if not summary.exists():
+        return f"File not found: summaries/{doc_name}.md"
+
+    doc_type = _read_doc_type(summary)
+
+    from openkb.config import load_config
+    from openkb.modules.registry import module_for_doc_type
+
+    kb_dir = root.parent
+    config = load_config(kb_dir / ".openkb" / "config.yaml")
+    mod = module_for_doc_type(doc_type, config)
+    if mod is None:
+        return (
+            f"Document '{doc_name}' (doc_type: {doc_type}) has no portion-retrieval "
+            f"module. Use read_file on the summary's full_text path instead."
+        )
+    return mod.retrieve(doc_name, selector, root)
+
+
 _MIME_TYPES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",

@@ -112,6 +112,42 @@ def test_recompile_long_dispatches_compile_long_doc_with_doc_id(kb_dir):
 
 
 # ---------------------------------------------------------------------------
+# module-doc dispatch (e.g. regulation)
+# ---------------------------------------------------------------------------
+
+
+def _seed_regulation(kb_dir: Path) -> None:
+    """One module doc (regulation) with a summary page already on disk."""
+    (kb_dir / ".openkb" / "hashes.json").write_text(json.dumps({
+        "h_r": {"name": "reg.json", "doc_name": "reg-h_r", "type": "regulation"},
+    }))
+    (kb_dir / "wiki" / "summaries" / "reg-h_r.md").write_text(
+        "---\ndoc_type: regulation\nfull_text: sources/reg-h_r.json\n---\n# 규정\n",
+        encoding="utf-8",
+    )
+    (kb_dir / "wiki" / "log.md").write_text("# Log\n\n", encoding="utf-8")
+
+
+def test_recompile_regulation_dispatches_compile_from_summary(kb_dir):
+    _seed_regulation(kb_dir)
+    with patch("openkb.agent.compiler.compile_from_summary", new_callable=AsyncMock) as cfs, \
+         patch("openkb.agent.compiler.compile_short_doc", new_callable=AsyncMock) as short, \
+         patch("openkb.agent.compiler.compile_long_doc", new_callable=AsyncMock) as long_:
+        result = _invoke(kb_dir, ["recompile", "reg.json"])
+
+    assert result.exit_code == 0, result.output
+    cfs.assert_called_once()
+    args = cfs.call_args.args
+    assert args[0] == "reg-h_r"  # doc_name
+    assert args[1] == kb_dir / "wiki" / "summaries" / "reg-h_r.md"
+    assert args[2] == kb_dir
+    assert cfs.call_args.kwargs.get("doc_type") == "regulation"
+    short.assert_not_called()
+    long_.assert_not_called()
+    assert "recompiled 1" in result.output
+
+
+# ---------------------------------------------------------------------------
 # --all confirmation + --yes
 # ---------------------------------------------------------------------------
 

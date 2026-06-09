@@ -35,7 +35,7 @@ AGENTS_MD = """\
 
 ## Index Page Format
 index.md lists all documents, concepts, entities, and explorations with metadata:
-- Documents: name, one-liner description, type (short|pageindex), detail access path
+- Documents: name, one-liner description, type (e.g. short, pageindex, regulation), detail access path
 - Concepts: name, one-liner description
 - Entities: name, type, one-liner description
 - Explorations: name, one-liner description

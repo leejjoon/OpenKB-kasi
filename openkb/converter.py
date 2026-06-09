@@ -25,6 +25,7 @@ class ConvertResult:
     is_long_doc: bool = False
     skipped: bool = False
     file_hash: str | None = None  # For deferred hash registration
+    module_name: str | None = None  # Name of the document module that claimed it
 
 
 def get_pdf_page_count(path: Path) -> int:
@@ -39,7 +40,8 @@ def convert_document(src: Path, kb_dir: Path) -> ConvertResult:
     Steps:
     1. Hash-check — skip if already known.
     2. Copy source to ``raw/``.
-    3. If PDF and page count >= threshold → return :attr:`ConvertResult.is_long_doc`.
+    3. If a document module claims the file → return :attr:`ConvertResult.is_long_doc`
+       with :attr:`ConvertResult.module_name` set (the module owns ingestion).
     4. If ``.md`` — read, process relative images, save to ``wiki/sources/``.
     5. Otherwise — run MarkItDown, extract base64 images, save to ``wiki/sources/``.
     6. Register hash in the registry.
@@ -49,7 +51,6 @@ def convert_document(src: Path, kb_dir: Path) -> ConvertResult:
     # ------------------------------------------------------------------
     openkb_dir = kb_dir / ".openkb"
     config = load_config(openkb_dir / "config.yaml")
-    threshold: int = config.get("pageindex_threshold", 20)
     registry = HashRegistry(openkb_dir / "hashes.json")
 
     # ------------------------------------------------------------------
@@ -70,18 +71,21 @@ def convert_document(src: Path, kb_dir: Path) -> ConvertResult:
         shutil.copy2(src, raw_dest)
 
     # ------------------------------------------------------------------
-    # 3. PDF long-doc detection
+    # 3. Document-module detection (pluggable; PageIndex long-PDF is one).
+    #    The first module to claim the file owns ingestion — it writes the
+    #    source-of-truth + summary page itself (see openkb.modules).
     # ------------------------------------------------------------------
-    if src.suffix.lower() == ".pdf":
-        page_count = get_pdf_page_count(src)
-        if page_count >= threshold:
-            logger.info(
-                "Long PDF detected (%d pages >= %d threshold): %s",
-                page_count,
-                threshold,
-                src.name,
-            )
-            return ConvertResult(raw_path=raw_dest, is_long_doc=True, file_hash=file_hash)
+    from openkb.modules.registry import detect_module
+
+    module = detect_module(src, kb_dir, config)
+    if module is not None:
+        logger.info("Document module '%s' claims %s", module.name, src.name)
+        return ConvertResult(
+            raw_path=raw_dest,
+            is_long_doc=True,
+            module_name=module.name,
+            file_hash=file_hash,
+        )
 
     # ------------------------------------------------------------------
     # 4/5. Convert to Markdown
