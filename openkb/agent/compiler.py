@@ -80,6 +80,37 @@ _ENTITY_TYPE_LIST = DEFAULT_ENTITY_TYPES
 _ENTITY_TYPES = frozenset(_ENTITY_TYPE_LIST)
 
 
+# Map common language codes to display names for the slug instruction. Falls
+# back to the configured value verbatim (so ``language: Korean`` works too).
+_LANG_NAMES = {
+    "en": "English", "ko": "Korean", "ja": "Japanese", "zh": "Chinese",
+    "fr": "French", "es": "Spanish", "de": "German", "it": "Italian",
+    "pt": "Portuguese", "ru": "Russian", "ar": "Arabic", "hi": "Hindi",
+}
+
+
+def _slug_language_instruction(language: str) -> str:
+    """Instruction telling the planner which language the ``name`` slugs (and
+    thus the concept/entity *filenames*) should be written in.
+
+    Returns ``""`` for English so existing English wikis are byte-identical;
+    for any other wiki language it asks for native-script, hyphen-joined slugs
+    (e.g. Korean ``인원보안-신원조사``). The slug sanitizer already preserves
+    non-ASCII word characters, so the resulting filenames are clean.
+    """
+    lang = (language or "en").strip()
+    if lang.lower() in ("en", "english"):
+        return ""
+    name = _LANG_NAMES.get(lang.lower(), lang)
+    return (
+        f'\nLANGUAGE: Write every "name" slug in {name} using {name}\'s native '
+        f'script (do NOT romanize/transliterate). Join words with hyphens, no '
+        f'spaces or punctuation — e.g. for Korean: "인원보안-신원조사". The English '
+        f'slugs shown above illustrate only the SHAPE; the slug text itself must '
+        f'be in {name}. "title" likewise stays in {name}.\n'
+    )
+
+
 _CONCEPTS_PLAN_USER = """\
 Based on the summary above, decide how to update the wiki's CONCEPT pages and
 ENTITY pages.
@@ -106,7 +137,7 @@ Return a JSON object with two top-level keys, "concepts" and "entities".
 "entities" is an object with the same three keys, but create/update objects
 add a "type" field, one of: __ENTITY_TYPES__. Example:
    {{"name": "anthropic", "title": "Anthropic", "type": "organization"}}
-
+{slug_instruction}
 Rules:
 - For the first few documents, create 2-3 foundational concepts at most.
 - Create an ENTITY page only when the entity is (a) central to this document
@@ -1407,6 +1438,7 @@ async def _compile_concepts(
     doc_type: str = "short",
     rewrite_summary: bool = False,
     entity_types: list[str] | None = None,
+    language: str = "en",
 ) -> None:
     """Shared Steps 2-4: concepts plan → generate/update → index.
 
@@ -1441,6 +1473,7 @@ async def _compile_concepts(
         {"role": "user", "content": _CONCEPTS_PLAN_USER.format(
             concept_briefs=concept_briefs,
             entity_briefs=entity_briefs,
+            slug_instruction=_slug_language_instruction(language),
         ).replace("__ENTITY_TYPES__", types_str)},
     ], "concepts-plan", response_format=_JSON_RESPONSE_FORMAT)
 
@@ -2013,6 +2046,7 @@ async def compile_short_doc(
         wiki_dir, kb_dir, model, system_msg, doc_msg,
         summary, doc_name, max_concurrency, doc_brief=doc_brief,
         doc_type="short", rewrite_summary=True, entity_types=entity_types,
+        language=language,
     )
 
 
@@ -2058,6 +2092,7 @@ async def compile_long_doc(
         wiki_dir, kb_dir, model, system_msg, doc_msg,
         overview, doc_name, max_concurrency, doc_brief=doc_description,
         doc_type="pageindex", entity_types=entity_types,
+        language=language,
     )
 
 
@@ -2105,4 +2140,5 @@ async def compile_from_summary(
         wiki_dir, kb_dir, model, system_msg, doc_msg,
         overview, doc_name, max_concurrency, doc_brief=doc_description,
         doc_type=doc_type, entity_types=entity_types,
+        language=language,
     )

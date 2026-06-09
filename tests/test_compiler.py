@@ -11,6 +11,7 @@ from openkb.agent.compiler import (
     compile_short_doc,
     _compile_concepts,
     _compile_kwargs,
+    _slug_language_instruction,
     _parse_json,
     _sanitize_concept_name,
     _write_summary,
@@ -31,6 +32,23 @@ from openkb.agent.compiler import (
     remove_doc_from_entity_pages,
 )
 from openkb.config import resolve_entity_types
+
+
+class TestSlugLanguageInstruction:
+    def test_english_is_empty(self):
+        # English wikis keep ASCII slugs; instruction must be a no-op.
+        assert _slug_language_instruction("en") == ""
+        assert _slug_language_instruction("english") == ""
+        assert _slug_language_instruction("") == ""
+
+    def test_korean_asks_for_native_script(self):
+        instr = _slug_language_instruction("ko")
+        assert "Korean" in instr
+        assert "인원보안-신원조사" in instr  # native-script example
+
+    def test_unknown_code_falls_back_to_value(self):
+        # An unmapped/full-name language is used verbatim, still non-empty.
+        assert "Klingon" in _slug_language_instruction("Klingon")
 
 
 class TestCompileKwargs:
