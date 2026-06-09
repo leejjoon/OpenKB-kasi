@@ -283,10 +283,12 @@ This is a structured summary for document "{doc_name}":
 
 {content}
 
-Based on this structured summary, write a concise overview that captures \
-the key themes and findings. This will be used to generate concept pages.
+Return a JSON object with two keys:
+- "brief": A single sentence (under 100 chars) describing the document's main subject
+- "overview": A concise Markdown overview capturing the key themes and findings \
+(no frontmatter, no code fences). This will be used to generate concept pages.
 
-Return ONLY the Markdown content (no frontmatter, no code fences).
+Return ONLY valid JSON, no fences.
 """
 
 
@@ -2132,13 +2134,22 @@ async def compile_from_summary(
         doc_name=doc_name, content=summary_content,
     ))}
 
-    # --- Step 1: Generate overview ---
-    overview = _llm_call(model, [system_msg, doc_msg], "overview")
+    # --- Step 1: Generate brief + overview (LLM-authored brief, like short
+    # docs; the module's raw description is the fallback if parsing fails) ---
+    overview_raw = _llm_call(model, [system_msg, doc_msg], "overview",
+                             response_format=_JSON_RESPONSE_FORMAT)
+    try:
+        parsed = _parse_json(overview_raw)
+        doc_brief = parsed.get("brief") or doc_description
+        overview = parsed.get("overview", overview_raw)
+    except (json.JSONDecodeError, ValueError, AttributeError):
+        doc_brief = doc_description
+        overview = overview_raw
 
     # --- Steps 2-4: Concept plan → generate/update → index ---
     await _compile_concepts(
         wiki_dir, kb_dir, model, system_msg, doc_msg,
-        overview, doc_name, max_concurrency, doc_brief=doc_description,
+        overview, doc_name, max_concurrency, doc_brief=doc_brief,
         doc_type=doc_type, entity_types=entity_types,
         language=language,
     )

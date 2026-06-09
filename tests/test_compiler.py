@@ -9,9 +9,11 @@ import pytest
 from openkb.agent.compiler import (
     compile_long_doc,
     compile_short_doc,
+    compile_from_summary,
     _compile_concepts,
     _compile_kwargs,
     _slug_language_instruction,
+    _MODULE_SUMMARY_USER,
     _parse_json,
     _sanitize_concept_name,
     _write_summary,
@@ -32,6 +34,51 @@ from openkb.agent.compiler import (
     remove_doc_from_entity_pages,
 )
 from openkb.config import resolve_entity_types
+
+
+class TestCompileFromSummaryBrief:
+    """Module docs get an LLM-authored brief (like short docs), not the
+    module's raw description slice."""
+
+    def test_prompt_requests_brief(self):
+        assert '"brief"' in _MODULE_SUMMARY_USER
+        assert '"overview"' in _MODULE_SUMMARY_USER
+
+    def _setup(self, tmp_path):
+        wiki = tmp_path / "wiki"
+        (wiki / "summaries").mkdir(parents=True)
+        (wiki / "concepts").mkdir(parents=True)
+        sp = wiki / "summaries" / "reg.md"
+        sp.write_text("---\ndoc_type: regulation\n---\n# 규정\n", encoding="utf-8")
+        return sp
+
+    @pytest.mark.asyncio
+    async def test_uses_llm_brief(self, tmp_path):
+        sp = self._setup(tmp_path)
+        llm = MagicMock(return_value='{"brief": "한 줄 요약", "overview": "# 개요"}')
+        cc = AsyncMock()
+        with patch("openkb.agent.compiler._llm_call", llm), \
+             patch("openkb.agent.compiler._compile_concepts", cc):
+            await compile_from_summary(
+                "reg", sp, tmp_path, "m", doc_type="regulation",
+                doc_description="원시 설명(잘린)",
+            )
+        assert cc.call_args.kwargs["doc_brief"] == "한 줄 요약"
+        # overview (6th positional) comes from the parsed JSON, not the raw blob
+        assert cc.call_args.args[5] == "# 개요"
+
+    @pytest.mark.asyncio
+    async def test_falls_back_to_description_on_bad_json(self, tmp_path):
+        sp = self._setup(tmp_path)
+        llm = MagicMock(return_value="not json at all")
+        cc = AsyncMock()
+        with patch("openkb.agent.compiler._llm_call", llm), \
+             patch("openkb.agent.compiler._compile_concepts", cc):
+            await compile_from_summary(
+                "reg", sp, tmp_path, "m", doc_type="regulation",
+                doc_description="원시 설명",
+            )
+        assert cc.call_args.kwargs["doc_brief"] == "원시 설명"
 
 
 class TestSlugLanguageInstruction:
