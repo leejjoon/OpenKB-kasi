@@ -10,6 +10,7 @@ from openkb.agent.compiler import (
     compile_long_doc,
     compile_short_doc,
     _compile_concepts,
+    _compile_kwargs,
     _parse_json,
     _sanitize_concept_name,
     _write_summary,
@@ -30,6 +31,22 @@ from openkb.agent.compiler import (
     remove_doc_from_entity_pages,
 )
 from openkb.config import resolve_entity_types
+
+
+class TestCompileKwargs:
+    def test_ollama_disables_thinking(self):
+        # Thinking models burn the max_tokens budget on reasoning and emit no
+        # JSON; disable thinking for the compiler's Ollama calls.
+        assert _compile_kwargs("ollama_chat/qwen3.6", {})["think"] is False
+        assert _compile_kwargs("ollama/qwen3.6", {})["think"] is False
+
+    def test_non_ollama_untouched(self):
+        assert "think" not in _compile_kwargs("gpt-5.4-mini", {})
+        assert "think" not in _compile_kwargs("anthropic/claude-sonnet-4-6", {})
+
+    def test_explicit_think_kwarg_wins(self):
+        # setdefault must not clobber an explicit caller value.
+        assert _compile_kwargs("ollama_chat/qwen3.6", {"think": True})["think"] is True
 
 
 class TestParseJson:

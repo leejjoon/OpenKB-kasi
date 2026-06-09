@@ -332,8 +332,24 @@ def _fmt_messages(messages: list[dict], max_content: int = 200) -> str:
     return "\n".join(parts)
 
 
+def _compile_kwargs(model: str, kwargs: dict) -> dict:
+    """Adjust litellm kwargs for the compiler's structured calls.
+
+    Ollama thinking models spend the ``max_tokens`` budget on reasoning and
+    never emit the structured JSON content (the call returns empty content after
+    hitting the token cap). The compiler does extraction/generation that doesn't
+    need visible reasoning, so disable thinking for Ollama models. ``think`` is
+    Ollama-specific; it's dropped for other providers (``litellm.drop_params``).
+    The query/chat agent is unaffected — it doesn't go through ``_llm_call``.
+    """
+    if isinstance(model, str) and model.startswith("ollama"):
+        kwargs.setdefault("think", False)
+    return kwargs
+
+
 def _llm_call(model: str, messages: list[dict], step_name: str, **kwargs) -> str:
     """Single LLM call with animated progress and debug logging."""
+    kwargs = _compile_kwargs(model, kwargs)
     logger.debug("LLM request [%s]:\n%s", step_name, _fmt_messages(messages))
     if kwargs:
         logger.debug("LLM kwargs [%s]: %s", step_name, kwargs)
@@ -353,6 +369,7 @@ def _llm_call(model: str, messages: list[dict], step_name: str, **kwargs) -> str
 
 async def _llm_call_async(model: str, messages: list[dict], step_name: str, **kwargs) -> str:
     """Async LLM call with timing output and debug logging."""
+    kwargs = _compile_kwargs(model, kwargs)
     logger.debug("LLM request [%s]:\n%s", step_name, _fmt_messages(messages))
     if kwargs:
         logger.debug("LLM kwargs [%s]: %s", step_name, kwargs)
