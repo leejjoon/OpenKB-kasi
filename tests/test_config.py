@@ -1,4 +1,24 @@
-from openkb.config import DEFAULT_CONFIG, load_config, save_config
+from openkb.config import DEFAULT_CONFIG, load_config, normalize_model, save_config
+
+
+def test_normalize_model_ollama_to_chat():
+    # litellm's ollama/ provider drops native tool_calls + thinking; ollama_chat/
+    # uses /api/chat and handles both.
+    assert normalize_model("ollama/qwen3.6") == "ollama_chat/qwen3.6"
+    assert normalize_model("ollama/gemma4:12b") == "ollama_chat/gemma4:12b"
+
+
+def test_normalize_model_passthrough():
+    assert normalize_model("ollama_chat/qwen3.6") == "ollama_chat/qwen3.6"
+    assert normalize_model("gpt-5.4-mini") == "gpt-5.4-mini"
+    assert normalize_model("anthropic/claude-sonnet-4-6") == "anthropic/claude-sonnet-4-6"
+
+
+def test_load_config_normalizes_ollama_model(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    save_config(config_path, {"model": "ollama/qwen3.6"})
+    loaded = load_config(config_path)
+    assert loaded["model"] == "ollama_chat/qwen3.6"
 
 
 def test_default_config_keys():

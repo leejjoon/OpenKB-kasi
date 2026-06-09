@@ -66,16 +66,37 @@ def resolve_entity_types(config: dict) -> list[str]:
     return cleaned
 
 
+def normalize_model(model: Any) -> Any:
+    """Map an ``ollama/<model>`` id to litellm's ``ollama_chat/<model>``.
+
+    litellm's ``ollama/`` provider talks to Ollama's ``/api/generate`` with its
+    own prompt-templating + function-call parsing, which silently drops native
+    tool calls and thinking output (the model returns empty content and no
+    ``tool_calls``). The ``ollama_chat/`` provider uses Ollama's native
+    ``/api/chat`` endpoint, which returns proper ``tool_calls`` and routes
+    reasoning into ``reasoning_content`` — required for the agent (query/chat)
+    to work and for thinking models like qwen3.6 / gemma4 to answer at all.
+
+    Non-Ollama models and already-``ollama_chat/`` ids are returned unchanged.
+    """
+    if isinstance(model, str) and model.startswith("ollama/"):
+        return "ollama_chat/" + model[len("ollama/"):]
+    return model
+
+
 def load_config(config_path: Path) -> dict[str, Any]:
     """Load YAML config from config_path, merged with DEFAULT_CONFIG.
 
-    If the file does not exist, returns a copy of the defaults.
+    If the file does not exist, returns a copy of the defaults. The ``model``
+    is normalized (see :func:`normalize_model`) so Ollama tool-calling works.
     """
     config = dict(DEFAULT_CONFIG)
     if config_path.exists():
         with config_path.open("r", encoding="utf-8") as fh:
             data = yaml.safe_load(fh) or {}
         config.update(data)
+    if "model" in config:
+        config["model"] = normalize_model(config["model"])
     return config
 
 
