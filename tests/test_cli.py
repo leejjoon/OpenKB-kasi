@@ -1,11 +1,19 @@
 import json
 from unittest.mock import patch
 
+import litellm
 import yaml
 from click.testing import CliRunner
 
 from openkb.cli import cli
 from openkb.schema import AGENTS_MD
+
+
+def test_litellm_drop_params_enabled():
+    """Importing openkb.cli enables litellm.drop_params so local/multi-provider
+    models (e.g. Ollama) drop unsupported params instead of raising
+    UnsupportedParamsError on parallel_tool_calls / response_format."""
+    assert litellm.drop_params is True
 
 
 def test_init_creates_structure(tmp_path):

@@ -38,6 +38,13 @@ logging.getLogger("LiteLLM").addFilter(_SuppressLiteLLMPreloadWarnings())
 
 import litellm
 litellm.suppress_debug_info = True
+# Let local / multi-provider models drop params they don't support instead of
+# erroring. Cloud providers (OpenAI/Anthropic/Gemini) accept everything OpenKB
+# sends, so nothing is dropped there; Ollama otherwise rejects e.g.
+# ``parallel_tool_calls`` (query/chat agent) and ``response_format`` (compiler)
+# with ``UnsupportedParamsError``. Honored by both the agents-SDK litellm calls
+# and the compiler's direct ``litellm.completion``/``acompletion``.
+litellm.drop_params = True
 from dotenv import load_dotenv
 
 from openkb.config import DEFAULT_CONFIG, load_config, save_config, load_global_config, register_kb
